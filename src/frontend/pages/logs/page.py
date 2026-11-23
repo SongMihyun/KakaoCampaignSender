@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from app.paths import user_data_dir
 from frontend.pages.campaigns.preview_dialog import CampaignPreviewDialog
 from frontend.theme import style_button, style_tool_button
+from frontend.widgets.empty_hint import attach_empty_hint
 
 
 class LogsPage(QWidget):
@@ -149,6 +150,10 @@ class LogsPage(QWidget):
         self.model = QStandardItemModel(0, len(self.HEADERS), self)
         self.model.setHorizontalHeaderLabels(self.HEADERS)
         self.tbl.setModel(self.model)
+        attach_empty_hint(
+            self.tbl,
+            "표시할 발송 기록이 없어요.\n위에서 [발송 리포트 파일]을 선택하면 결과가 여기에 나타나요.",
+        )
 
         self.tbl.setColumnWidth(0, 60)
         self.tbl.setColumnWidth(1, 150)

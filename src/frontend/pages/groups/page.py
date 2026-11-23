@@ -32,6 +32,7 @@ from frontend.utils.contact_edit import edit_contact_by_id
 from frontend.utils.worker import run_bg
 from frontend.app.app_events import app_events
 from frontend.theme import style_button
+from frontend.widgets.empty_hint import attach_empty_hint
 
 
 class GroupComboBox(QComboBox):
@@ -150,6 +151,7 @@ class GroupsPage(QWidget):
             ["No", "사번", "이름", "전화번호", "법인명", "점포명", "호칭", "카카오톡검색명", "ID"]
         )
         self.tbl_candidates.setModel(self.candidates_model)
+        attach_empty_hint(self.tbl_candidates, "추가할 수 있는 대상자가 없어요.\n먼저 [대상자] 화면에서 등록해 주세요.")
 
         hdr_cand = CheckableHeader(Qt.Horizontal, self.tbl_candidates, check_col=self.COL_NO)
         self.tbl_candidates.setHorizontalHeader(hdr_cand)
@@ -188,6 +190,7 @@ class GroupsPage(QWidget):
             ["No", "사번", "이름", "전화번호", "법인명", "점포명", "호칭", "카카오톡검색명", "ID"]
         )
         self.tbl_members.setModel(self.members_model)
+        attach_empty_hint(self.tbl_members, "그룹을 선택하고 왼쪽 대상자를 추가하면\n멤버가 여기에 표시돼요.")
 
         hdr_mem = CheckableHeader(Qt.Horizontal, self.tbl_members, check_col=self.COL_NO)
         self.tbl_members.setHorizontalHeader(hdr_mem)

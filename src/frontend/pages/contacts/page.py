@@ -63,6 +63,7 @@ from frontend.utils.contact_edit import edit_contact_by_id
 from backend.integrations.windows.win_file_picker import pick_open_file, pick_save_file, Filter
 from frontend.app.app_events import app_events
 from frontend.theme import style_button, style_tool_button
+from frontend.widgets.empty_hint import attach_empty_hint
 
 
 class ContactCheckDelegate(QStyledItemDelegate):
@@ -170,6 +171,10 @@ class ContactsPage(QWidget):
         self.proxy.setFilterKeyColumn(-1)
 
         self.table.setModel(self.proxy)
+        attach_empty_hint(
+            self.table,
+            "표시할 대상자가 없어요.\n아래 [추가] · [여러명 추가] · [파일]에서 등록하거나,\n검색어를 지워 보세요.",
+        )
         self.table.setItemDelegateForColumn(0, ContactCheckDelegate(self.table))
         self.table.verticalHeader().setVisible(False)
 

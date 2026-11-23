@@ -7,7 +7,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtGui import QCloseEvent, QColor, QIcon, QPalette
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QCloseEvent, QColor, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -96,7 +97,6 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(__display_name__)
         self.resize(1180, 760)
         self.setMinimumSize(900, 600)
-        self.setWindowOpacity(0.97)
         try:
             from frontend.dialogs.login_dialog import resolve_icon_path
 
@@ -117,6 +117,7 @@ class MainWindow(QMainWindow):
         self.header = Header()
         self.header.export_settings_requested.connect(self.export_settings_bundle)
         self.header.import_settings_requested.connect(self.import_settings_bundle)
+        self.header.automation_settings_requested.connect(self.open_automation_settings)
         self.header.environment_changed.connect(self.set_pc_environment)
         self.header.open_logs_requested.connect(self.open_logs_folder)
         self.header.open_backups_requested.connect(self.open_backups_folder)
@@ -254,10 +255,31 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(self.center_modes, 1)
         root_layout.addWidget(self.status)
 
+        # QWidget 서브클래스는 이 속성이 있어야 스타일시트의 배경/테두리가 그려진다.
+        for page in (
+            self.contacts_page,
+            self.groups_page,
+            self.campaign_page,
+            self.send_page,
+            self.logs_page,
+            self.editor_page,
+        ):
+            page.setAttribute(Qt.WA_StyledBackground, True)
+
         self.nav.page_changed.connect(self._go_page)
         self._show_sender_mode()
-        self._go_page(0)
+        self.nav.set_current(0)  # 첫 화면에서도 현재 위치(대상자)가 사이드바에 표시되도록
+        self._install_nav_shortcuts()
         self._apply_style()
+
+    def _install_nav_shortcuts(self) -> None:
+        """Ctrl+1 ~ Ctrl+5 로 사이드바 화면을 바로 이동한다."""
+        self._nav_shortcuts: list[QShortcut] = []
+        for i in range(len(self.TITLES)):
+            sc = QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self)
+            sc.setContext(Qt.WindowShortcut)
+            sc.activated.connect(lambda idx=i: self.nav.set_current(idx))
+            self._nav_shortcuts.append(sc)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._cleanup_before_close()
@@ -458,6 +480,24 @@ class MainWindow(QMainWindow):
             QApplication.quit()
         except Exception as e:
             QMessageBox.critical(self, "오류", f"설정 가져오기 예약 실패\n{e}")
+
+    def open_automation_settings(self) -> None:
+        try:
+            from frontend.dialogs.automation_settings_dialog import AutomationSettingsDialog
+
+            AutomationSettingsDialog(
+                self,
+                contacts_service=self.contacts_service,
+            ).exec()
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception("automation settings dialog failed")
+            QMessageBox.warning(
+                self,
+                "자동화 설정 사용 불가",
+                "카카오톡 자동화 설정 화면을 열지 못했습니다.",
+            )
 
     def set_pc_environment(self, mode: str) -> None:
         mode = "personal" if mode == "personal" else "public"

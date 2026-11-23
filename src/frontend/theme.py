@@ -25,6 +25,60 @@ QLabel#NavCaption {
     color: #6d7686;
 }
 
+/* ── 브랜드 헤더 ─────────────────────────────── */
+QLabel#BrandName { font-size: 16px; font-weight: 800; color: #f2f4f7; }
+QLabel#BrandCrumbSep { font-size: 14px; color: #4b5363; }
+QLabel#BrandCrumb { font-size: 13px; font-weight: 600; color: #aab2c0; }
+QLabel#VersionTag { font-size: 11px; color: #6d7686; }
+QLabel#EnvChip {
+    padding: 3px 10px;
+    border-radius: 11px;
+    font-size: 11px;
+    font-weight: 700;
+}
+QLabel#EnvChip[env="public"] {
+    background: rgba(245, 158, 11, 30);
+    border: 1px solid rgba(245, 158, 11, 110);
+    color: #fbbf24;
+}
+QLabel#EnvChip[env="personal"] {
+    background: rgba(52, 211, 153, 26);
+    border: 1px solid rgba(52, 211, 153, 100);
+    color: #6ee7b7;
+}
+
+/* ── 보조 문구 / 안내 ────────────────────────── */
+QLabel#Hint { font-size: 12px; color: #8b93a1; }
+QLabel#WarnText { font-size: 12px; font-weight: 600; color: #fbbf24; }
+QLabel#FieldLabel { font-size: 12px; font-weight: 600; color: #9aa0ab; }
+QLabel#EmptyHint {
+    color: #7b8494;
+    font-size: 13px;
+    line-height: 150%;
+    background: transparent;
+}
+QLabel#RunSummary { font-size: 13px; font-weight: 600; color: #c7cbd3; padding: 0 6px; }
+QLabel#PauseBadge {
+    background: #b91c1c;
+    color: #ffffff;
+    font-weight: 700;
+    border: 1px solid #991b1b;
+    border-radius: 14px;
+    padding: 6px 12px;
+}
+QPushButton[paused="true"] { font-weight: 700; color: #fbbf24; border-color: rgba(251, 191, 36, 120); }
+
+QPushButton[btnSize="lg"] {
+    min-height: 40px;
+    min-width: 120px;
+    padding: 8px 22px;
+    border-radius: 11px;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+QWidget#StatusBar { background: transparent; border: none; }
+
 QPushButton#TopNavButton {
     min-height: 30px;
     padding: 5px 14px;
@@ -52,10 +106,11 @@ QListWidget#NavList {
     outline: none;
 }
 QListWidget#NavList::item {
-    padding: 10px 12px;
+    padding: 11px 12px;
     border-radius: 9px;
-    margin: 1px 0;
+    margin: 2px 0;
     color: #9aa0ab;
+    font-size: 14px;
 }
 QListWidget#NavList::item:selected {
     background: #3b82f6;
@@ -110,6 +165,11 @@ QPushButton[btnRole="danger"] {
     color: #fca5a5;
 }
 QPushButton[btnRole="danger"]:hover { background: rgba(248, 113, 113, 30); border-color: rgba(248, 113, 113, 160); }
+QPushButton[btnRole="danger"]:disabled {
+    background: rgba(255, 255, 255, 6);
+    border-color: rgba(255, 255, 255, 14);
+    color: #5b6270;
+}
 
 QPushButton[btnRole="ghost"] {
     background: transparent;
