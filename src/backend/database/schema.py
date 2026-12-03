@@ -80,3 +80,40 @@ def ensure_scheduled_sends_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_scheduled_sends_task_name "
         "ON scheduled_sends(task_name);"
     )
+
+
+CURRENT_SCHEMA_VERSION = 1
+
+
+def ensure_schema_version_schema(conn: sqlite3.Connection) -> None:
+    """
+    스키마 버전 기록 테이블 생성
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schema_version (
+            version     INTEGER PRIMARY KEY,
+            description TEXT NOT NULL DEFAULT '',
+            applied_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now','localtime'))
+        );
+        """
+    )
+
+
+def record_schema_version(
+    conn: sqlite3.Connection,
+    version: int = CURRENT_SCHEMA_VERSION,
+    description: str = "send_logs and scheduled_sends schema",
+) -> None:
+    """
+    schema_version 테이블을 보장 생성하고 현재 스키마 버전을 기록한다.
+    동일 버전이 이미 존재하면 중복 삽입하지 않는다.
+    """
+    ensure_schema_version_schema(conn)
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO schema_version (version, description)
+        VALUES (?, ?);
+        """,
+        (int(version), description),
+    )

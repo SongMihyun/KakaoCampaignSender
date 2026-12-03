@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
-import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -24,17 +22,26 @@ from PySide6.QtWidgets import (
 )
 
 from app.paths import contacts_db_path
-from app.relaunch import relaunch_executable_and_args
 from app.version import __display_name__
-from backend.core.lifecycle.apply_settings_bundle import schedule_apply_settings_bundle_after_exit
-from backend.core.lifecycle.reset_app import schedule_delete_all_local_data
-from backend.core.app_settings import get_setting, set_setting
-from backend.core.backup_service import backups_dir, create_db_backup
-from backend.core.backup_service import delete_backups
-from backend.core.support_package import build_support_package
-from backend.core.support_package import delete_support_packages
-from backend.core.support_sender import open_support_chat_url, send_summary_to_operator
-from backend.domains.auth import AuthService
+from backend.core.lifecycle.backup import (
+    apply_pc_environment,
+    backup_on_lifecycle,
+    get_backups_dir,
+    get_pc_environment,
+)
+from backend.core.lifecycle.relaunch import (
+    clear_auth_session_if_needed,
+    execute_reset_and_schedule_wipe,
+    logout_and_launch_uninstaller,
+    logout_and_relaunch,
+    resolve_uninstall_script_path,
+    run_pending_update_on_close,
+    schedule_settings_bundle_apply_and_relaunch,
+)
+from backend.core.lifecycle.support_package import (
+    create_and_send_support_package,
+    open_support_chat as open_support_chat_action,
+)
 from backend.domains.campaigns.repository import CampaignsRepo
 from backend.domains.campaigns.service import CampaignsService
 from backend.domains.contacts.repository import ContactsRepo
@@ -164,7 +171,7 @@ class MainWindow(QMainWindow):
             repo=self.send_lists_repo,
         )
         self.settings_bundle_service = SettingsBundleService()
-        self.header.set_environment(str(get_setting("pc_environment", "public")))
+        self.header.set_environment(get_pc_environment())
         self._backup_on_lifecycle("startup")
         self.scheduled_sends_service = ScheduledSendsService(
             repo=self.scheduled_sends_repo,
@@ -289,10 +296,7 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def _backup_on_lifecycle(self, reason: str) -> None:
-        try:
-            create_db_backup(reason=reason)
-        except Exception:
-            pass
+        backup_on_lifecycle(reason)
 
     def _cleanup_before_close(self) -> None:
         try:
@@ -302,29 +306,18 @@ class MainWindow(QMainWindow):
             pass
 
     def _clear_auth_session_if_needed(self) -> None:
-        try:
-            auth_service = AuthService()
-            if not auth_service.config.persist_session:
-                auth_service.clear_session()
-        except Exception:
-            pass
+        clear_auth_session_if_needed()
 
     def _finalize_pending_update(self) -> None:
         if getattr(self, "_skip_finalize_pending_update_once", False):
             self._skip_finalize_pending_update_once = False
             return
-        try:
-            from backend.updates.updater import finalize_update_on_app_close
-
-            started = finalize_update_on_app_close()
-            if started:
-                QMessageBox.information(
-                    self,
-                    "업데이트 설치",
-                    "업데이트 설치를 시작합니다.\n설치가 끝나면 카센더가 다시 실행됩니다.",
-                )
-        except Exception:
-            pass
+        if run_pending_update_on_close():
+            QMessageBox.information(
+                self,
+                "업데이트 설치",
+                "업데이트 설치를 시작합니다.\n설치가 끝나면 카센더가 다시 실행됩니다.",
+            )
 
     def _go_page(self, index: int) -> None:
         self._show_sender_mode(update_subtitle=False)
@@ -468,14 +461,7 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            relaunch_exe, relaunch_args, relaunch_cwd = relaunch_executable_and_args()
-            schedule_apply_settings_bundle_after_exit(
-                bundle_path=path,
-                wait_pid=os.getpid(),
-                relaunch_executable=relaunch_exe,
-                relaunch_args=relaunch_args,
-                relaunch_working_dir=relaunch_cwd,
-            )
+            schedule_settings_bundle_apply_and_relaunch(path)
             self._skip_finalize_pending_update_once = True
             QApplication.quit()
         except Exception as e:
@@ -500,17 +486,12 @@ class MainWindow(QMainWindow):
             )
 
     def set_pc_environment(self, mode: str) -> None:
-        mode = "personal" if mode == "personal" else "public"
-        set_setting("pc_environment", mode)
+        mode = apply_pc_environment(mode)
         self.header.set_environment(mode)
         if mode == "personal":
             self.status.set_message("사용 환경: 개인 PC | 시작/종료 백업, 최근 7개 유지")
         else:
             self.status.set_message("사용 환경: 공용 PC | 최신 백업 1개만 유지")
-        try:
-            create_db_backup(reason=f"mode_{mode}", mode=mode)
-        except Exception:
-            pass
 
     def open_logs_folder(self) -> None:
         path = Path(contacts_db_path()).parent / "logs"
@@ -518,7 +499,7 @@ class MainWindow(QMainWindow):
         self._open_folder(path)
 
     def open_backups_folder(self) -> None:
-        self._open_folder(backups_dir())
+        self._open_folder(get_backups_dir())
 
     def _open_folder(self, path: Path) -> None:
         try:
@@ -542,12 +523,13 @@ class MainWindow(QMainWindow):
 
         include_db = clicked == btn_include
         try:
-            result = build_support_package(include_db=include_db)
+            outcome = create_and_send_support_package(include_db=include_db)
         except Exception as e:
             QMessageBox.critical(self, "오류", f"오류 신고 패키지 생성 실패\n{e}")
             return
 
-        send_result = send_summary_to_operator(result.summary_message)
+        result = outcome.package
+        send_result = outcome.send_result
         self._open_folder(result.zip_path.parent)
 
         if send_result.ok:
@@ -569,7 +551,7 @@ class MainWindow(QMainWindow):
             )
 
     def open_support_chat(self) -> None:
-        result = open_support_chat_url()
+        result = open_support_chat_action()
         if not result.ok:
             QMessageBox.information(self, "1:1 문의하기", result.reason or "문의 채널이 아직 설정되지 않았습니다.")
 
@@ -584,10 +566,8 @@ class MainWindow(QMainWindow):
         if ok != QMessageBox.Yes:
             return
         try:
-            AuthService().logout()
+            logout_and_relaunch()
             self._skip_finalize_pending_update_once = True
-            exe, args, cwd = relaunch_executable_and_args()
-            subprocess.Popen([exe, *args], cwd=cwd or None)
             QApplication.quit()
         except Exception as e:
             QMessageBox.critical(self, "오류", f"로그아웃 실패\n{e}")
@@ -612,24 +592,19 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            if chk_logs.isChecked():
-                try:
-                    self.logs_service.reset_all()
-                except Exception:
-                    pass
-            if chk_backups.isChecked():
-                delete_backups()
-            if chk_support.isChecked():
-                delete_support_packages()
-            schedule_delete_all_local_data()
+            execute_reset_and_schedule_wipe(
+                delete_logs=chk_logs.isChecked(),
+                delete_backups_flag=chk_backups.isChecked(),
+                delete_support_flag=chk_support.isChecked(),
+                reset_logs=self.logs_service.reset_all,
+            )
             self._skip_finalize_pending_update_once = True
             QApplication.quit()
         except Exception as e:
             QMessageBox.critical(self, "오류", f"초기화 예약 실패\n{e}")
 
     def uninstall_application(self) -> None:
-        root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[3]))
-        ps1 = root / "uninstall.ps1"
+        ps1 = resolve_uninstall_script_path()
         if not ps1.exists():
             QMessageBox.information(
                 self,
@@ -649,25 +624,7 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            AuthService().logout()
-            flags = 0
-            try:
-                flags = subprocess.CREATE_NEW_CONSOLE  # type: ignore[attr-defined]
-            except Exception:
-                flags = 0
-
-            subprocess.Popen(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(ps1),
-                ],
-                cwd=str(root),
-                creationflags=flags,
-            )
+            logout_and_launch_uninstaller(ps1)
             self._skip_finalize_pending_update_once = True
             QApplication.quit()
         except Exception as e:
