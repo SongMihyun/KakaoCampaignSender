@@ -1,10 +1,8 @@
 ﻿# FILE: src/frontend/pages/sending/page.py
 from __future__ import annotations
 
-import re
-import time
 from datetime import datetime
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from PySide6.QtCore import Qt, QAbstractNativeEventFilter, QModelIndex, QTimer, QDateTime, QSize
 from PySide6.QtGui import QStandardItemModel, QStandardItem
@@ -30,22 +28,15 @@ from PySide6.QtWidgets import (
     QDateTimeEdit,
 )
 
-from app.paths import user_data_dir
-
 from backend.domains.contacts.service import ContactsService
 from backend.domains.campaigns.service import CampaignsService
-from backend.domains.reports.reader import collect_previously_sent_contact_ids
-from backend.domains.reports.writer import SendReportWriter
 from backend.domains.send_lists.dto import SendListCreateDTO
-from backend.domains.sending.service import SendingService
+from backend.domains.sending.service import SendExecutionSession, SendingService
 
 from frontend.app.app_events import app_events
 from frontend.theme import style_button, style_tool_button
 from frontend.pages.campaigns.preview_dialog import CampaignPreviewDialog
 from frontend.utils.contact_edit import edit_contact_by_id
-
-from backend.core.logging.send_run_logger import SendRunLogger
-from backend.integrations.kakaotalk.driver import KakaoPcDriver, KakaoSenderDriver
 
 
 class GlobalHotkeyFilter(QAbstractNativeEventFilter):
@@ -139,16 +130,6 @@ class SendPage(QWidget):
     HOTKEY_ID_PAUSE_TOGGLE = 1002
     ROLE_CONTACT_ID = int(Qt.UserRole) + 101
 
-    # ✅ 대상자 사이 대기 시간(ms) 범위. 항상 똑같은 간격으로 기계적으로 보내면
-    #    카카오톡 스팸/제재 탐지에 걸리기 쉬워서, 속도 모드별로 무작위 범위를 둔다.
-    #    (executor._next_delay_ms가 이 범위 안에서 매번 다른 값을 뽑고, 가끔 더 긴
-    #    텀도 섞는다.)
-    _SPEED_DELAY_RANGE_MS = {
-        "slow": (1200, 3200),
-        "normal": (600, 1800),
-        "fast": (350, 900),
-    }
-
     def __init__(
         self,
         *,
@@ -174,10 +155,10 @@ class SendPage(QWidget):
         self._on_progress = on_progress or (lambda _: None)
         self._on_status = on_status or (lambda _: None)
 
-        self.sender_driver: Optional[KakaoSenderDriver] = None
+        self.sender_driver: Optional[Any] = None
         self._worker = None
         self._pipeline_paused = False
-        self._run_logger: Optional[SendRunLogger] = None
+        self._run_logger: Optional[Any] = None
         self._current_sending_title: str = ""
         self._is_pause_ui: bool = False
         self._active_scheduled_send_id: Optional[int] = None
@@ -672,23 +653,14 @@ class SendPage(QWidget):
         self.refresh_schedule_status()
 
     def _on_schedule_monitor_tick(self) -> None:
-        if self.scheduled_sends_service is None:
-            return
-        if self._worker and self._worker.isRunning():
-            return
-
-        try:
-            due_rows = self.scheduled_sends_service.list_due_pending()
-        except Exception:
-            return
-
-        if not due_rows:
-            return
-
-        first = due_rows[0]
-        started = self.start_scheduled_send(int(first.id))
-        if started:
-            self._on_status(f"예약 시간 도달로 자동 발송 시작: #{first.id}")
+        self.sending_service.poll_due_scheduled_send(
+            scheduled_sends_service=self.scheduled_sends_service,
+            is_sending_active=self.is_sending_active(),
+            worker_parent=self,
+            on_session_ready=self._activate_send_session,
+            on_status=self._on_status,
+            on_refresh_schedule_status=self.refresh_schedule_status,
+        )
 
 
     def _init_global_hotkey(self) -> None:
@@ -846,33 +818,6 @@ class SendPage(QWidget):
             return int(sid) if sid is not None else None
         except Exception:
             return None
-
-    def _pick_best_kakao_target_handle(self) -> Optional[int]:
-        targets = KakaoPcDriver.list_targets()
-        if not targets:
-            return None
-
-        best = None
-        best_score = -1
-        for t in targets:
-            title = str(getattr(t, "title", "") or "")
-            hwnd = int(getattr(t, "handle", 0) or 0)
-            if hwnd <= 0:
-                continue
-
-            score = 0
-            if "카카오톡" in title:
-                score += 10
-            if "kakaotalk" in title.lower():
-                score += 9
-            if len(title.strip()) >= 3:
-                score += 1
-
-            if score > best_score:
-                best_score = score
-                best = hwnd
-
-        return best
 
     def _clear_preview_cache(self) -> None:
         self._preview_cache.clear()
@@ -1275,134 +1220,28 @@ class SendPage(QWidget):
         dlg = CampaignPreviewDialog(campaign_title=title, items=items, parent=self)
         dlg.exec()
 
-    @staticmethod
-    def _sanitize_report_name_part(text: str, *, max_len: int = 30) -> str:
-        s = str(text or "").strip()
-        s = re.sub(r'[\\/:*?"<>|]', "_", s)
-        s = re.sub(r"\s+", " ", s).strip()
-        if len(s) > max_len:
-            s = s[:max_len].rstrip() + "…"
-        return s or "미지정"
-
-    @classmethod
-    def _build_report_file_stem(cls, jobs: list, *, total_targets: int) -> str:
-        """
-        리포트 파일명: 대상그룹(총인원수)_캠페인명(사진수)_날짜_시간
-        (여러 발송리스트가 한 번에 발송되면 그룹/캠페인명은 +로 이어붙임)
-        """
-        group_names: list[str] = []
-        campaign_names: list[str] = []
-        image_count = 0
-
-        for job in jobs:
-            g = (getattr(job, "group_name", "") or "").strip() or "전체"
-            if g not in group_names:
-                group_names.append(g)
-
-            c = (getattr(job, "campaign_name", "") or "").strip() or "캠페인"
-            if c not in campaign_names:
-                campaign_names.append(c)
-
-            for item in (getattr(job, "campaign_items", None) or []):
-                if isinstance(item, dict):
-                    item_type = str(item.get("item_type", "") or "").upper()
-                else:
-                    item_type = str(getattr(item, "item_type", "") or "").upper()
-                if item_type == "IMAGE":
-                    image_count += 1
-
-        def _join(names: list[str]) -> str:
-            label = "+".join(names[:3])
-            if len(names) > 3:
-                label += f"외{len(names) - 3}"
-            return label
-
-        group_label = cls._sanitize_report_name_part(_join(group_names))
-        campaign_label = cls._sanitize_report_name_part(_join(campaign_names))
-        date_part = time.strftime("%Y%m%d")
-        time_part = time.strftime("%H%M%S")
-
-        return f"{group_label}({int(total_targets)})_{campaign_label}({image_count})_{date_part}_{time_part}"
-
-    def _start_send_jobs(
-        self,
-        *,
-        jobs: list,
-        speed_mode: str,
-        confirm: bool,
-        scheduled_send_id: int | None = None,
-    ) -> None:
-        self._run_logger = None
-
-        if self._worker and self._worker.isRunning():
-            raise RuntimeError("이미 발송 중입니다.")
-
-        hwnd = self._pick_best_kakao_target_handle()
-        if hwnd is None:
-            raise RuntimeError("카카오톡 창이 없습니다.\n카카오톡 실행/로그인 후 다시 시도하세요.")
-
-        if not jobs:
-            raise RuntimeError("발송할 발송리스트가 없습니다.")
-
-        filtered = [j for j in jobs if j.campaign_items]
-        if not filtered:
-            raise RuntimeError("발송 가능한 발송리스트가 없습니다. (캠페인 내용 없음)")
-
-        total_targets = sum(len(j.recipients) for j in filtered)
-
-        if confirm:
-            ok = QMessageBox.question(
-                self,
-                "발송 시작",
-                f"발송리스트 {len(filtered)}개를 위에서부터 순차 발송합니다.\n"
-                f"- 총 대상: {total_targets}명\n\n"
-                f"계속 진행하시겠습니까?",
-                QMessageBox.Yes | QMessageBox.No,
-            )
-            if ok != QMessageBox.Yes:
-                return
-
-        self._active_scheduled_send_id = scheduled_send_id
-
-        self.sender_driver = KakaoPcDriver(
-            int(hwnd),
-            speed_mode=speed_mode,
-            block_input=False,
-            use_alt_tab_confirm=False,
-            alt_tab_max_steps=0,
+    def _confirm_send_start(self, list_count: int, total_targets: int) -> bool:
+        ok = QMessageBox.question(
+            self,
+            "발송 시작",
+            f"발송리스트 {list_count}개를 위에서부터 순차 발송합니다.\n"
+            f"- 총 대상: {total_targets}명\n\n"
+            f"계속 진행하시겠습니까?",
+            QMessageBox.Yes | QMessageBox.No,
         )
+        return ok == QMessageBox.Yes
+
+    def _activate_send_session(self, session: SendExecutionSession) -> None:
+        self._active_scheduled_send_id = session.scheduled_send_id
+        self.sender_driver = session.driver
+        self._run_logger = session.run_logger
 
         self.progress.setValue(0)
         self._set_pause_ui(False)
-        self._set_progress_title(f"1/{len(filtered)} {filtered[0].title}")
+        self._set_progress_title(session.initial_title)
         self._set_sending_ui(True)
 
-        run_logger = SendRunLogger.new_run(prefix="send_run")
-        self._run_logger = run_logger
-
-        run_id = time.strftime("%Y%m%d_%H%M%S")
-        file_stem = self._build_report_file_stem(filtered, total_targets=total_targets)
-        report_writer = SendReportWriter(base_dir=user_data_dir(), run_id=run_id, file_stem=file_stem)
-        report_writer.set_meta(total_lists=len(filtered), total_targets=total_targets)
-
-        delay_ms, delay_ms_max = self._SPEED_DELAY_RANGE_MS.get(speed_mode, self._SPEED_DELAY_RANGE_MS["normal"])
-        try:
-            known_contact_ids = collect_previously_sent_contact_ids(Path(user_data_dir()) / "Reports")
-        except Exception:
-            known_contact_ids = set()
-        self._worker = self.sending_service.create_worker(
-            driver=self.sender_driver,
-            jobs=filtered,
-            parent=self,
-            delay_ms=delay_ms,
-            delay_ms_max=delay_ms_max,
-            new_contact_extra_delay_ms=(2000, 6000),
-            known_contact_ids=known_contact_ids,
-            max_retry=2,
-            retry_sleep_ms=250,
-            run_logger=run_logger,
-            report_writer=report_writer,
-        )
+        self._worker = session.worker
         self._worker.list_changed.connect(self._on_worker_list_changed)
         self._worker.pause_changed.connect(self._on_worker_pause_changed)
         if hasattr(self._worker, "pipeline_paused"):
@@ -1430,52 +1269,32 @@ class SendPage(QWidget):
             speed_mode = "normal"
 
         try:
-            self._start_send_jobs(
+            self._run_logger = None
+            session = self.sending_service.start_send_jobs(
                 jobs=jobs,
                 speed_mode=speed_mode,
-                confirm=True,
                 scheduled_send_id=None,
+                worker_parent=self,
+                is_sending_active=self.is_sending_active(),
+                confirm_cb=self._confirm_send_start,
             )
+            if session is not None:
+                self._activate_send_session(session)
         except Exception as e:
             QMessageBox.critical(self, "오류", str(e))
 
     def start_scheduled_send(self, schedule_id: int) -> bool:
-        if self.scheduled_sends_service is None:
-            self._on_status("예약발송 서비스가 연결되지 않았습니다.")
-            return False
-
-        try:
-            locked = self.scheduled_sends_service.mark_running_if_pending(schedule_id)
-            if not locked:
-                self._on_status(f"예약 #{schedule_id} 는 이미 처리되었거나 실행 중입니다.")
-                self.refresh_schedule_status()
-                return False
-
-            schedule = self.scheduled_sends_service.get_schedule(schedule_id)
-            if schedule is None:
-                raise RuntimeError("예약 정보를 찾을 수 없습니다.")
-
-            send_list_rows = self.scheduled_sends_service.get_snapshot_rows(schedule_id)
-            jobs = self.sending_service.build_jobs(send_list_rows)
-
-            self._start_send_jobs(
-                jobs=jobs,
-                speed_mode=str(schedule.speed_mode or "normal"),
-                confirm=False,
-                scheduled_send_id=int(schedule_id),
-            )
-            self._on_status(f"예약발송 시작: #{schedule_id}")
-            self.refresh_schedule_status()
-            return True
-
-        except Exception as e:
-            try:
-                self.scheduled_sends_service.mark_failed(schedule_id, str(e))
-            except Exception:
-                pass
-            self._on_status(f"예약발송 오류: {e}")
-            self.refresh_schedule_status()
-            return False
+        self._run_logger = None
+        result = self.sending_service.start_scheduled_send(
+            schedule_id,
+            scheduled_sends_service=self.scheduled_sends_service,
+            worker_parent=self,
+            is_sending_active=self.is_sending_active(),
+            on_session_ready=self._activate_send_session,
+            on_status=self._on_status,
+            on_refresh_schedule_status=self.refresh_schedule_status,
+        )
+        return bool(result.started)
 
     def _on_worker_list_changed(self, title: str, idx: int, total: int) -> None:
         self._set_progress_title(f"{idx}/{total} {title}")
@@ -1514,11 +1333,12 @@ class SendPage(QWidget):
             return
         self._worker.request_stop()
         self._set_pause_ui(False)
-        if self._active_scheduled_send_id and self.scheduled_sends_service:
-            try:
-                self.scheduled_sends_service.mark_failed(self._active_scheduled_send_id, "사용자 중지")
-            except Exception:
-                pass
+        if self._active_scheduled_send_id:
+            self.sending_service.mark_scheduled_send_failed(
+                self._active_scheduled_send_id,
+                "사용자 중지",
+                scheduled_sends_service=self.scheduled_sends_service,
+            )
         self._on_status("중지 요청됨(F11 또는 버튼)")
 
     def _on_send_finished(self, list_done: int, success: int, fail: int) -> None:
@@ -1541,9 +1361,12 @@ class SendPage(QWidget):
         except Exception:
             log_path = ""
 
-        if active_schedule_id and self.scheduled_sends_service:
+        if active_schedule_id:
             try:
-                self.scheduled_sends_service.mark_done(active_schedule_id)
+                self.sending_service.mark_scheduled_send_done(
+                    active_schedule_id,
+                    scheduled_sends_service=self.scheduled_sends_service,
+                )
             except Exception as e:
                 self._on_status(f"예약 상태 완료 반영 실패: {e}")
 

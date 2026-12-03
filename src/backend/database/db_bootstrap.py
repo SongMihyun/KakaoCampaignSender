@@ -7,7 +7,11 @@ from datetime import datetime
 from pathlib import Path
 
 from app.paths import contacts_db_path
-from backend.database.schema import ensure_send_logs_schema, ensure_scheduled_sends_schema
+from backend.database.schema import (
+    ensure_scheduled_sends_schema,
+    ensure_send_logs_schema,
+    record_schema_version,
+)
 
 
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -29,6 +33,14 @@ def _backup_broken_db(db_file: Path, reason: str) -> Path:
     backup = db_file.with_name(f"{db_file.stem}.bad-{ts}{db_file.suffix}")
     db_file.replace(backup)
     return backup
+
+
+def _ensure_schemas(conn: sqlite3.Connection) -> None:
+    """Ensure core tables and record the current schema version."""
+    ensure_send_logs_schema(conn)
+    ensure_scheduled_sends_schema(conn)
+    record_schema_version(conn)
+    conn.commit()
 
 
 def ensure_db_initialized() -> Path:
@@ -55,10 +67,8 @@ def ensure_db_initialized() -> Path:
                     sqlite3.connect(db_file).close()
                     return db_file
 
-                # ✅ send_logs / scheduled_sends 테이블 보장 생성
-                ensure_send_logs_schema(conn)
-                ensure_scheduled_sends_schema(conn)
-                conn.commit()
+                # ✅ send_logs / scheduled_sends 테이블 보장 생성 및 버전 기록
+                _ensure_schemas(conn)
 
             finally:
                 try:
@@ -82,10 +92,8 @@ def ensure_db_initialized() -> Path:
     # ---------------------------
     conn = sqlite3.connect(db_file)
     try:
-        # ✅ 최초 생성 시에도 send_logs / scheduled_sends 생성
-        ensure_send_logs_schema(conn)
-        ensure_scheduled_sends_schema(conn)
-        conn.commit()
+        # ✅ 최초 생성 시에도 send_logs / scheduled_sends 생성 및 버전 기록
+        _ensure_schemas(conn)
     finally:
         conn.close()
 
