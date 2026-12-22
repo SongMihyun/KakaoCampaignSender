@@ -332,22 +332,19 @@ class SendingService:
         provider = self.data_dir_provider or user_data_dir
         return Path(provider())
 
-    def create_driver(self, *, hwnd: int, speed_mode: str):
-        """선택된 카카오톡 창 핸들과 속도 모드로 드라이버를 생성한다."""
-        if self.driver_factory is not None:
-            return self.driver_factory(
-                int(hwnd),
-                speed_mode=speed_mode,
-                block_input=False,
-                use_alt_tab_confirm=False,
-                alt_tab_max_steps=0,
-            )
-        return KakaoPcDriver(
+    def create_driver(self, *, hwnd: int, speed_mode: str, recipient_search_tab: str = "friends"):
+        """카카오톡 창, 속도 및 대상 검색 위치로 드라이버를 생성한다."""
+        factory = self.driver_factory or KakaoPcDriver
+        search_options = {}
+        if recipient_search_tab != "friends":
+            search_options["recipient_search_tab"] = recipient_search_tab
+        return factory(
             int(hwnd),
             speed_mode=speed_mode,
             block_input=False,
             use_alt_tab_confirm=False,
             alt_tab_max_steps=0,
+            **search_options,
         )
 
     def create_run_logger(self, *, prefix: str = "send_run"):
@@ -387,6 +384,7 @@ class SendingService:
         *,
         jobs: list,
         speed_mode: str,
+        recipient_search_tab: str = "friends",
         scheduled_send_id: int | None = None,
         worker_parent=None,
         is_sending_active: bool = False,
@@ -415,7 +413,11 @@ class SendingService:
         if confirm_cb is not None and not confirm_cb(len(filtered), total_targets):
             return None
 
-        driver = self.create_driver(hwnd=int(hwnd), speed_mode=speed_mode)
+        driver = self.create_driver(
+            hwnd=int(hwnd),
+            speed_mode=speed_mode,
+            recipient_search_tab=recipient_search_tab,
+        )
         run_logger = self.create_run_logger(prefix="send_run")
         report_writer = self.create_report_writer(jobs=filtered, total_targets=total_targets)
         delay_ms, delay_ms_max = self.get_speed_delay_range_ms(speed_mode)
@@ -494,6 +496,7 @@ class SendingService:
             session = self.start_send_jobs(
                 jobs=jobs,
                 speed_mode=str(getattr(schedule, "speed_mode", "normal") or "normal"),
+                recipient_search_tab=getattr(schedule, "recipient_search_tab", "friends"),
                 scheduled_send_id=int(schedule_id),
                 worker_parent=worker_parent,
                 is_sending_active=is_sending_active,

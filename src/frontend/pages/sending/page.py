@@ -1,4 +1,4 @@
-﻿# FILE: src/frontend/pages/sending/page.py
+# FILE: src/frontend/pages/sending/page.py
 from __future__ import annotations
 
 from datetime import datetime
@@ -261,7 +261,18 @@ class SendPage(QWidget):
         self.cbo_speed.addItem("FAST(빠름)", "fast")
         self.cbo_speed.setCurrentIndex(1)
 
+        lbl_search = QLabel("검색 위치")
+        lbl_search.setStyleSheet("color:#6b7280; font-weight:600;")
+        self.cbo_recipient_search = QComboBox()
+        self.cbo_recipient_search.setAccessibleName("카카오톡 검색 위치")
+        self.cbo_recipient_search.addItem("친구 목록", "friends")
+        self.cbo_recipient_search.addItem("채팅 목록", "chats")
+        self.cbo_recipient_search.setToolTip("채팅 목록을 선택하면 기존 채팅방을 이름으로 찾습니다.")
+        lbl_search.setBuddy(self.cbo_recipient_search)
+
         header_right.addWidget(mode_wrap)
+        header_right.addWidget(lbl_search)
+        header_right.addWidget(self.cbo_recipient_search)
         header_right.addWidget(lbl_speed)
         header_right.addWidget(self.cbo_speed)
         header_row.addLayout(header_right)
@@ -548,7 +559,8 @@ class SendPage(QWidget):
 
         self._latest_schedule_id = int(row.id)
         self.lbl_schedule_status.setText(
-            f"최근 예약 #{row.id} | {row.status} | {row.planned_at} | 앱 실행 중 자동 시작"
+            f"최근 예약 #{row.id} | {row.status} | {row.planned_at} | "
+            f"{'채팅 목록' if row.recipient_search_tab == 'chats' else '친구 목록'} | 앱 실행 중 자동 시작"
         )
 
     def _collect_enabled_send_list_rows(self) -> list[dict]:
@@ -596,6 +608,7 @@ class SendPage(QWidget):
                 planned_at=planned_at,
                 speed_mode=speed_mode,
                 send_list_rows=send_list_rows,
+                recipient_search_tab=self.cbo_recipient_search.currentData(),
             )
         except Exception as e:
             QMessageBox.critical(self, "오류", f"예약 저장 실패\n{e}")
@@ -604,7 +617,8 @@ class SendPage(QWidget):
         self._latest_schedule_id = int(schedule_id)
         if created:
             self.lbl_schedule_status.setText(
-                f"예약됨 #{schedule_id} / {planned_at.strftime('%Y-%m-%d %H:%M:%S')} | 앱 실행 중 자동 시작"
+                f"예약됨 #{schedule_id} / {planned_at.strftime('%Y-%m-%d %H:%M:%S')} | "
+                f"{self.cbo_recipient_search.currentText()} | 앱 실행 중 자동 시작"
             )
             self._on_status(f"예약발송 등록 완료: #{schedule_id} | 앱을 켜둔 상태에서 예약 시각이 되면 자동 시작됩니다.")
             return
@@ -741,6 +755,7 @@ class SendPage(QWidget):
         self.cbo_groups.setEnabled(not sending)
         self.cbo_campaigns.setEnabled(not sending)
         self.cbo_speed.setEnabled(not sending)
+        self.cbo_recipient_search.setEnabled(not sending)
         self.btn_mode_now.setEnabled(not sending)
         self.btn_mode_schedule.setEnabled(not sending)
         self.dte_schedule.setEnabled(not sending)
@@ -1225,7 +1240,8 @@ class SendPage(QWidget):
             self,
             "발송 시작",
             f"발송리스트 {list_count}개를 위에서부터 순차 발송합니다.\n"
-            f"- 총 대상: {total_targets}명\n\n"
+            f"- 총 대상: {total_targets}명\n"
+            f"- 검색 위치: {self.cbo_recipient_search.currentText()}\n\n"
             f"계속 진행하시겠습니까?",
             QMessageBox.Yes | QMessageBox.No,
         )
@@ -1273,6 +1289,7 @@ class SendPage(QWidget):
             session = self.sending_service.start_send_jobs(
                 jobs=jobs,
                 speed_mode=speed_mode,
+                recipient_search_tab=self.cbo_recipient_search.currentData(),
                 scheduled_send_id=None,
                 worker_parent=self,
                 is_sending_active=self.is_sending_active(),

@@ -17,3 +17,4 @@ class ScheduledSendRow:
     finished_at: str
     last_error: str
     created_at: str
+    recipient_search_tab: str = "friends"

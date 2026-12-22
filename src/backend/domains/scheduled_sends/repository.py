@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -12,14 +14,15 @@ class ScheduledSendsRepo:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(Path(db_path))
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA foreign_keys = ON;")
-        except Exception:
-            pass
-        return conn
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("PRAGMA foreign_keys = ON;")
+            except Exception:
+                pass
+            yield conn
 
     def _find_matching_pending_row(
         self,
@@ -28,6 +31,7 @@ class ScheduledSendsRepo:
         planned_at: str,
         speed_mode: str,
         send_list_snapshot_json: str,
+        recipient_search_tab: str,
     ) -> Optional[sqlite3.Row]:
         return conn.execute(
             """
@@ -37,10 +41,11 @@ class ScheduledSendsRepo:
               AND planned_at=?
               AND speed_mode=?
               AND send_list_snapshot_json=?
+              AND recipient_search_tab=?
             ORDER BY id DESC
             LIMIT 1;
             """,
-            (planned_at, speed_mode, send_list_snapshot_json),
+            (planned_at, speed_mode, send_list_snapshot_json, recipient_search_tab),
         ).fetchone()
 
     def create_pending(
@@ -49,6 +54,7 @@ class ScheduledSendsRepo:
         planned_at: str,
         speed_mode: str,
         send_list_snapshot_json: str,
+        recipient_search_tab: str = "friends",
     ) -> tuple[int, bool]:
         with self._connect() as conn:
             try:
@@ -61,6 +67,7 @@ class ScheduledSendsRepo:
                 planned_at=planned_at,
                 speed_mode=speed_mode,
                 send_list_snapshot_json=send_list_snapshot_json,
+                recipient_search_tab=recipient_search_tab,
             )
             if existing is not None:
                 conn.commit()
@@ -72,11 +79,12 @@ class ScheduledSendsRepo:
                     planned_at,
                     status,
                     speed_mode,
-                    send_list_snapshot_json
+                    send_list_snapshot_json,
+                    recipient_search_tab
                 )
-                VALUES (?, 'PENDING', ?, ?);
+                VALUES (?, 'PENDING', ?, ?, ?);
                 """,
-                (planned_at, speed_mode, send_list_snapshot_json),
+                (planned_at, speed_mode, send_list_snapshot_json, recipient_search_tab),
             )
             conn.commit()
             return int(cur.lastrowid or 0), True

@@ -85,6 +85,7 @@ class DatabaseSchemaVersionTests(unittest.TestCase):
                             "status",
                             "speed_mode",
                             "send_list_snapshot_json",
+                            "recipient_search_tab",
                             "task_name",
                             "task_path",
                             "launched_at",
@@ -192,9 +193,9 @@ class DatabaseSchemaVersionTests(unittest.TestCase):
                     )
                     self.assertEqual(
                         conn.execute(
-                            "SELECT planned_at, status, task_name FROM scheduled_sends;"
+                            "SELECT planned_at, status, task_name, recipient_search_tab FROM scheduled_sends;"
                         ).fetchall(),
-                        [("2026-12-03 10:00:00", "PENDING", "Task1")],
+                        [("2026-12-03 10:00:00", "PENDING", "Task1", "friends")],
                     )
                     versions = conn.execute(
                         "SELECT version FROM schema_version;"

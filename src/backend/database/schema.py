@@ -61,6 +61,7 @@ def ensure_scheduled_sends_schema(conn: sqlite3.Connection) -> None:
             planned_at              TEXT NOT NULL,
             status                  TEXT NOT NULL DEFAULT 'PENDING',
             speed_mode              TEXT NOT NULL DEFAULT 'normal',
+            recipient_search_tab    TEXT NOT NULL DEFAULT 'friends',
             send_list_snapshot_json TEXT NOT NULL DEFAULT '[]',
             task_name               TEXT NOT NULL DEFAULT '',
             task_path               TEXT NOT NULL DEFAULT '',
@@ -72,6 +73,13 @@ def ensure_scheduled_sends_schema(conn: sqlite3.Connection) -> None:
         """
     )
 
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(scheduled_sends);")}
+    if "recipient_search_tab" not in columns:
+        conn.execute(
+            "ALTER TABLE scheduled_sends "
+            "ADD COLUMN recipient_search_tab TEXT NOT NULL DEFAULT 'friends';"
+        )
+
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_scheduled_sends_status_planned_at "
         "ON scheduled_sends(status, planned_at);"
@@ -82,7 +90,7 @@ def ensure_scheduled_sends_schema(conn: sqlite3.Connection) -> None:
     )
 
 
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 
 
 def ensure_schema_version_schema(conn: sqlite3.Connection) -> None:
@@ -103,7 +111,7 @@ def ensure_schema_version_schema(conn: sqlite3.Connection) -> None:
 def record_schema_version(
     conn: sqlite3.Connection,
     version: int = CURRENT_SCHEMA_VERSION,
-    description: str = "send_logs and scheduled_sends schema",
+    description: str = "Add recipient search tab to scheduled sends",
 ) -> None:
     """
     schema_version 테이블을 보장 생성하고 현재 스키마 버전을 기록한다.

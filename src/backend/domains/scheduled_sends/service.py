@@ -21,12 +21,16 @@ class ScheduledSendsService:
         planned_at: datetime,
         speed_mode: str,
         send_list_rows: list[dict],
+        recipient_search_tab: str = "friends",
     ) -> tuple[int, bool]:
+        if recipient_search_tab not in ("friends", "chats"):
+            raise ValueError("카카오톡 검색 위치가 올바르지 않습니다.")
         snapshot_json = json.dumps(send_list_rows, ensure_ascii=False)
         return self.repo.create_pending(
             planned_at=planned_at.strftime("%Y-%m-%d %H:%M:%S"),
             speed_mode=str(speed_mode or "normal"),
             send_list_snapshot_json=snapshot_json,
+            recipient_search_tab=recipient_search_tab,
         )
 
     def get_schedule(self, schedule_id: int):

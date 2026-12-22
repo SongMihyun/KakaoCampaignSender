@@ -37,10 +37,11 @@ def _backup_broken_db(db_file: Path, reason: str) -> Path:
 
 def _ensure_schemas(conn: sqlite3.Connection) -> None:
     """Ensure core tables and record the current schema version."""
-    ensure_send_logs_schema(conn)
-    ensure_scheduled_sends_schema(conn)
-    record_schema_version(conn)
-    conn.commit()
+    with conn:
+        conn.execute("BEGIN IMMEDIATE;")
+        ensure_send_logs_schema(conn)
+        ensure_scheduled_sends_schema(conn)
+        record_schema_version(conn)
 
 
 def ensure_db_initialized() -> Path:

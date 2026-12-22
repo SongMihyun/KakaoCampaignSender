@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import ast
 import json
+import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,8 +18,11 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from backend.database.schema import ensure_scheduled_sends_schema
 from backend.domains.reports.reader import collect_previously_sent_contact_ids
 from backend.domains.reports.writer import SendReportWriter
+from backend.domains.scheduled_sends.repository import ScheduledSendsRepo
+from backend.domains.scheduled_sends.service import ScheduledSendsService
 from backend.domains.sending.service import (
     ScheduledSendStartResult,
     SendExecutionSession,
@@ -297,11 +303,27 @@ class SendingOrchestrationTests(unittest.TestCase):
             base_dir = Path(tmpdir)
             job = _make_job(title="예약그룹 + 예약캠페인")
             job_builder = _DummyJobBuilder(jobs=[job])
-            sched_svc = _FakeScheduledSendsService(
-                schedule=SimpleNamespace(id=7, speed_mode="slow"),
-                snapshot_rows=[{"send_list_id": 11}],
-                due_rows=[SimpleNamespace(id=7)],
+            db_path = base_dir / "scheduled.sqlite"
+            with closing(sqlite3.connect(db_path)) as conn:
+                ensure_scheduled_sends_schema(conn)
+                conn.commit()
+            sched_svc = ScheduledSendsService(repo=ScheduledSendsRepo(db_path))
+            schedule_options = {
+                "planned_at": datetime(2020, 1, 1),
+                "speed_mode": "slow",
+                "send_list_rows": [{"send_list_id": 11}],
+            }
+            schedule_id, created = sched_svc.create_schedule(
+                **schedule_options, recipient_search_tab="chats",
             )
+            self.assertTrue(created)
+            self.assertEqual(
+                sched_svc.create_schedule(**schedule_options, recipient_search_tab="chats"),
+                (schedule_id, False),
+            )
+            friend_schedule_id, friend_created = sched_svc.create_schedule(**schedule_options)
+            self.assertTrue(friend_created)
+            self.assertNotEqual(friend_schedule_id, schedule_id)
 
             service = SendingService(
                 job_builder=job_builder,
@@ -329,15 +351,16 @@ class SendingOrchestrationTests(unittest.TestCase):
             self.assertIsInstance(result, ScheduledSendStartResult)
             assert result is not None
             self.assertTrue(result.started)
-            self.assertEqual(sched_svc.marked_running, [7])
+            self.assertEqual(sched_svc.get_schedule(schedule_id).status, "RUNNING")
             self.assertEqual(job_builder.received_rows, [{"send_list_id": 11}])
             self.assertEqual(len(ready_sessions), 1)
-            self.assertEqual(ready_sessions[0].scheduled_send_id, 7)
+            self.assertEqual(ready_sessions[0].scheduled_send_id, schedule_id)
+            self.assertEqual(ready_sessions[0].driver.kwargs["recipient_search_tab"], "chats")
             self.assertEqual(ready_sessions[0].delay_ms, 1200)
             self.assertEqual(ready_sessions[0].delay_ms_max, 3200)
             self.assertEqual(refreshes, [True])
-            self.assertIn("예약발송 시작: #7", statuses)
-            self.assertIn("예약 시간 도달로 자동 발송 시작: #7", statuses)
+            self.assertIn(f"예약발송 시작: #{schedule_id}", statuses)
+            self.assertIn(f"예약 시간 도달로 자동 발송 시작: #{schedule_id}", statuses)
 
             skipped = service.poll_due_scheduled_send(is_sending_active=True)
             self.assertIsNone(skipped)

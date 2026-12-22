@@ -269,9 +269,13 @@ class KakaoPcDriver(KakaoSenderDriver):
         channel: Optional[str] = "KAKAO_PC",
         not_found_log_path: Optional[str] = None,
         open_in_main: bool = True,
+        recipient_search_tab: str = "friends",
         **_ignored: Any,
     ) -> None:
         self._hwnd = int(target_handle)
+        if recipient_search_tab not in ("friends", "chats"):
+            raise ValueError("recipient_search_tab must be 'friends' or 'chats'")
+        self._recipient_search_tab = recipient_search_tab
 
         if speed_profile is not None:
             self._profile = speed_profile
@@ -573,7 +577,7 @@ class KakaoPcDriver(KakaoSenderDriver):
         self._ensure_foreground_main_fast()
         self._search_ready = False
         self._cache_main_fallback_points()
-        self._ensure_friend_category(reason="start")
+        self._ensure_recipient_search_tab(reason="start")
 
     def recover(self) -> None:
         self._check_stop()
@@ -591,7 +595,7 @@ class KakaoPcDriver(KakaoSenderDriver):
 
         self._ensure_foreground_main_fast()
         self._cache_main_fallback_points()
-        self._ensure_friend_category(reason="recover")
+        self._ensure_recipient_search_tab(reason="recover")
 
     def stop(self) -> None:
         self._stop = True
@@ -1059,6 +1063,80 @@ class KakaoPcDriver(KakaoSenderDriver):
         self._log("[MAIN] friend category verify inconclusive -> continue")
         return False
 
+    def _visible_chat_list(self):
+        main = self._get_desktop().window(handle=self._hwnd)
+        return next(
+            (
+                view for view in main.descendants(class_name="EVA_Window")
+                if view.is_visible() and view.window_text().startswith("ChatRoomListView")
+            ),
+            None,
+        )
+
+    def _ensure_recipient_search_tab(self, *, reason: str) -> None:
+        if self._recipient_search_tab == "friends":
+            self._ensure_friend_category(reason=reason)
+            return
+
+        for _ in range(4):
+            self._check_stop()
+            if self._visible_chat_list() is not None:
+                return
+            self._ensure_main_window_foreground_only()
+            self._send_keys_fast("^{TAB}")
+            self._sleep_abs(0.22)
+
+        if self._visible_chat_list() is None:
+            raise RuntimeError("카카오톡 채팅 목록 탭을 확인할 수 없습니다.")
+
+    def _open_from_chat_list(self, name: str) -> int:
+        self._ensure_main_window_foreground_only()
+        self._send_keys_fast("^f")
+        view = self._visible_chat_list()
+        edit = None
+        deadline = time.monotonic() + 0.7
+        while view is not None and time.monotonic() < deadline:
+            self._check_stop()
+            edit = next(
+                (child for child in view.children(class_name="Edit") if child.is_visible()),
+                None,
+            )
+            if edit is not None and edit.has_keyboard_focus():
+                break
+            self._sleep_abs(0.025)
+        else:
+            raise RuntimeError("카카오톡 채팅 목록 검색창에 포커스를 맞출 수 없습니다.")
+
+        # 검색 입력칸에서만 기존 검색어를 바꾸고, 입력값을 확인한 뒤 결과를 엽니다.
+        from win32con import EM_REPLACESEL
+
+        edit.select()
+        query = ctypes.create_unicode_buffer(name)
+        edit.send_message(EM_REPLACESEL, True, ctypes.byref(query))
+        self._sleep_abs(0.65)
+        if w32.get_foreground_hwnd() != self._hwnd or not edit.has_keyboard_focus():
+            raise RuntimeError("카카오톡 채팅 목록 검색창의 포커스가 바뀌었습니다.")
+        # PC 검색창에서 긴 제목이 잘릴 수 있어, 열린 방은 전체 제목으로 확인합니다.
+        entered_name = edit.window_text()
+        if not entered_name or not name.startswith(entered_name):
+            raise RuntimeError("카카오톡 채팅 목록에 검색어를 입력하지 못했습니다.")
+
+        process_id = w32.get_pid(self._hwnd)
+        self._send_keys_fast("{ENTER}")
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            self._check_stop()
+            hwnd = w32.get_foreground_hwnd()
+            if (
+                hwnd and hwnd != self._hwnd
+                and w32.get_pid(hwnd) == process_id
+                and w32.get_class_name(hwnd) == "EVA_Window_Dblclk"
+                and w32.get_window_text(hwnd).strip() == name
+            ):
+                return hwnd
+            self._sleep_abs(0.025)
+        raise ChatNotFound(f"'{name}' 채팅방을 열지 못했습니다.")
+
     # ----------------------------
     # foreground
     # ----------------------------
@@ -1341,7 +1419,8 @@ class KakaoPcDriver(KakaoSenderDriver):
         self._last_image_bytes = b""
         self._ctrl_t_fallback_done = False
 
-        self._ensure_friend_category(reason="open_chat")
+        self._ensure_recipient_search_tab(reason="open_chat")
+        self._trace("OPEN_CHAT:search_tab", tab=self._recipient_search_tab)
 
         def _send_keys_main(keys: str) -> None:
             self._send_keys(keys, to_chat=False)
@@ -1379,41 +1458,44 @@ class KakaoPcDriver(KakaoSenderDriver):
             t_hook0 = time.perf_counter()
             self._trace("OPEN_CHAT:hook_call")
 
-            open_chat_by_name_hook(
-                name=name,
-                ensure_foreground_main=lambda: self._ensure_foreground_main_fast(),
-                send_keys_main=_send_keys_main,
-                set_clipboard_text=w32.set_clipboard_text,
-                snapshot_visible_hwnds=self._snapshot_visible_hwnds,
-                find_new_chat_hwnd=self._find_new_chat_hwnd,
-                set_chat_hwnd=_set_chat_hwnd,
-                ensure_foreground_chat=self._ensure_foreground_chat,
-                send_keys_chat=_send_keys_chat,
-                focus_chat_input_best_effort=self._focus_chat_input_best_effort,
-                chat_find_retries=self._chat_find_retries,
-                log=self._log,
-                debug=self._debug_log,
-                get_search_ready=_get_search_ready,
-                set_search_ready=_set_search_ready,
-                backspace_extra=0,
-                poll_sleep=max(self._profile.poll_sleep_min, self._sf(self._profile.poll_sleep_default)),
-                prefer_open_in_main=bool(self._open_in_main),
-                timings={
-                    "search_open_delay": self._sf(self._profile.hooks.search_open_delay),
-                    "select_home_delay": self._sf(self._profile.hooks.select_home_delay),
-                    "select_end_delay": self._sf(self._profile.hooks.select_end_delay),
-                    "delete_delay": self._sf(self._profile.hooks.delete_delay),
-                    "extra_delete_delay": self._sf(self._profile.hooks.extra_delete_delay),
-                    "paste_name_delay": self._sf(self._profile.hooks.paste_name_delay),
-                    "open_wait1": self._sf(0.16),
-                    "open_wait2": self._sf(0.18),
-                    "enter1_post_key_sleep": self._sf(0.008),
-                    "enter2_post_key_sleep": self._sf(0.008),
-                },
-                get_foreground_hwnd=w32.get_foreground_hwnd,
-                get_window_text=w32.get_window_text,
-                is_search_no_result=self._is_main_search_no_result,
-            )
+            if self._recipient_search_tab == "chats":
+                _set_chat_hwnd(self._open_from_chat_list(name))
+            else:
+                open_chat_by_name_hook(
+                    name=name,
+                    ensure_foreground_main=lambda: self._ensure_foreground_main_fast(),
+                    send_keys_main=_send_keys_main,
+                    set_clipboard_text=w32.set_clipboard_text,
+                    snapshot_visible_hwnds=self._snapshot_visible_hwnds,
+                    find_new_chat_hwnd=self._find_new_chat_hwnd,
+                    set_chat_hwnd=_set_chat_hwnd,
+                    ensure_foreground_chat=self._ensure_foreground_chat,
+                    send_keys_chat=_send_keys_chat,
+                    focus_chat_input_best_effort=self._focus_chat_input_best_effort,
+                    chat_find_retries=self._chat_find_retries,
+                    log=self._log,
+                    debug=self._debug_log,
+                    get_search_ready=_get_search_ready,
+                    set_search_ready=_set_search_ready,
+                    backspace_extra=0,
+                    poll_sleep=max(self._profile.poll_sleep_min, self._sf(self._profile.poll_sleep_default)),
+                    prefer_open_in_main=bool(self._open_in_main),
+                    timings={
+                        "search_open_delay": self._sf(self._profile.hooks.search_open_delay),
+                        "select_home_delay": self._sf(self._profile.hooks.select_home_delay),
+                        "select_end_delay": self._sf(self._profile.hooks.select_end_delay),
+                        "delete_delay": self._sf(self._profile.hooks.delete_delay),
+                        "extra_delete_delay": self._sf(self._profile.hooks.extra_delete_delay),
+                        "paste_name_delay": self._sf(self._profile.hooks.paste_name_delay),
+                        "open_wait1": self._sf(0.16),
+                        "open_wait2": self._sf(0.18),
+                        "enter1_post_key_sleep": self._sf(0.008),
+                        "enter2_post_key_sleep": self._sf(0.008),
+                    },
+                    get_foreground_hwnd=w32.get_foreground_hwnd,
+                    get_window_text=w32.get_window_text,
+                    is_search_no_result=self._is_main_search_no_result,
+                )
 
             self._trace(
                 "OPEN_CHAT:hook_done",
